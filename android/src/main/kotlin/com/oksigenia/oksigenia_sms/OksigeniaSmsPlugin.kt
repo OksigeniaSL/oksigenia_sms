@@ -77,24 +77,52 @@ class OksigeniaSmsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             @Suppress("DEPRECATION") SmsManager.getDefault()
         }
 
-    // GSM 03.38 non-ASCII chars that stay 7-bit (don't force UCS-2). Mirrors the
-    // Dart sms_splitter set; everything else non-ASCII (á í ó ú, emoji, dashes,
-    // Cyrillic…) forces UCS-2 → shorter segments.
-    private val gsmExtra = "¡¿ñÑäöüÄÖÜßàèéìòùÀÈÉÌÒÙåÅøØæÆÇ£¥§".toHashSet()
-    private fun isUcs2(s: String) = s.any { it.code > 0x7F && !gsmExtra.contains(it) }
+    // GSM 03.38 default alphabet and its extension table, as Android's
+    // GsmAlphabet has them (AOSP, no national language tables). A character in
+    // neither forces the whole message to UCS-2. Two traps the old hand-made set
+    // fell into: the capitals with a grave accent (À È Ì Ò Ù) are NOT in the
+    // table (only the lower-case ones are), so a French "À L'AIDE" was split as
+    // GSM and every part failed once Android encoded it as UCS-2; and the
+    // extension characters (^ { } \\ [ ~ ] | €) take two septets each.
+    private val gsmDefault: Set<Char> = (
+        "@£\$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?" +
+            "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
+        ).toHashSet()
+    private val gsmExtension: Set<Char> = "^{}\\[~]|€\u000C".toHashSet()
+
+    private fun isUcs2(s: String) = s.any { it !in gsmDefault && it !in gsmExtension }
+    private fun septets(c: Char) = if (c in gsmExtension) 2 else 1
 
     /** Split into parts that concatenate back to the original and each fit one
-     * SMS segment. Never splits a UTF-16 surrogate pair (emoji). */
+     * SMS segment: 152 septets in GSM-7 (margin under 153, counting extension
+     * characters as two) or 66 UTF-16 units in UCS-2 (margin under 67). Never
+     * splits a UTF-16 surrogate pair (emoji). */
     private fun splitParts(message: String): ArrayList<String> {
-        val limit = if (isUcs2(message)) 66 else 152 // margin under 67 / 153
         val parts = ArrayList<String>()
-        var i = 0
-        while (i < message.length) {
-            var end = minOf(i + limit, message.length)
-            if (end < message.length && Character.isHighSurrogate(message[end - 1])) end--
-            if (end <= i) end = minOf(i + limit + 1, message.length) // safety for a lone surrogate
-            parts.add(message.substring(i, end))
-            i = end
+        if (isUcs2(message)) {
+            val limit = 66
+            var i = 0
+            while (i < message.length) {
+                var end = minOf(i + limit, message.length)
+                if (end < message.length && Character.isHighSurrogate(message[end - 1])) end--
+                if (end <= i) end = minOf(i + limit + 1, message.length) // safety for a lone surrogate
+                parts.add(message.substring(i, end))
+                i = end
+            }
+        } else {
+            val limit = 152
+            var start = 0
+            var used = 0
+            for (i in message.indices) {
+                val w = septets(message[i])
+                if (used + w > limit) {
+                    parts.add(message.substring(start, i))
+                    start = i
+                    used = 0
+                }
+                used += w
+            }
+            if (start < message.length) parts.add(message.substring(start))
         }
         if (parts.isEmpty()) parts.add(message)
         return parts

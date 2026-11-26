@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+- Fix the GSM-7 detection: the capitals with a grave accent (À È Ì Ò Ù), the
+  ASCII grave accent and the tab are not in Android's GSM 03.38 table, so a
+  message containing them is sent as UCS-2. They were counted as GSM, parts were
+  cut at 152 characters, and Android failed every part (a French "À L'AIDE !"
+  SOS never left). The table is now the one Android uses.
+- Count the extension characters (`^ { } \ [ ~ ] | €`) as two septets when
+  splitting and in `partCount()`, so a long message with them no longer
+  overflows a part.
+
 ## 0.2.0
 
 - Add `OksigeniaSms.rateLimit()` and `OksigeniaSmsRateLimit`: reads Android's
